@@ -1,0 +1,74 @@
+"""Safety contracts at the Lima boundary."""
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import tempfile
+from types import SimpleNamespace
+
+SOURCE = Path(__file__).resolve().parents[1] / 'scripts/lab.py'
+
+
+class HostTests(unittest.TestCase):
+    def load(self):
+        self.assertTrue(SOURCE.exists(), 'host lifecycle implementation is missing')
+        spec = importlib.util.spec_from_file_location('lab_host', SOURCE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_fake_never_requests_nested_virtualization_or_host_mounts(self):
+        config = self.load().vm_config('fake', 4, 8, 'auto')
+        self.assertFalse(config['nestedVirtualization'])
+        self.assertEqual(config['mounts'], [])
+        self.assertEqual(config['memory'], '8GiB')
+        self.assertTrue(all(p['hostIP'] == '127.0.0.1' for p in config['portForwards']))
+
+    def test_explicit_tcg_does_not_request_nested_kvm(self):
+        config = self.load().vm_config('vm', 4, 16, 'tcg')
+        self.assertFalse(config['nestedVirtualization'])
+        self.assertTrue(self.load().vm_config('vm', 4, 16, 'auto')['nestedVirtualization'])
+
+    def test_restarting_cannot_silently_change_hardware_or_accelerator(self):
+        mod = self.load()
+        saved = {'backend': 'vm', 'cpus': 4, 'memory': 16, 'accelerator': 'auto', 'node_memory': 4096}
+        mod.check_existing(saved, dict(saved))
+        for key, value in [('backend', 'fake'), ('memory', 8), ('accelerator', 'tcg'), ('node_memory', 512)]:
+            changed = dict(saved, **{key: value})
+            with self.assertRaises(ValueError):
+                mod.check_existing(saved, changed)
+
+    def test_lima_json_stream_handles_multiple_vms_and_empty_list(self):
+        mod = self.load()
+        self.assertEqual(mod.parse_instances(''), [])
+        self.assertEqual(mod.parse_instances('{"name":"a"}\n{"name":"b"}\n'), [{'name': 'a'}, {'name': 'b'}])
+
+    def test_down_refuses_unowned_vm(self):
+        mod = self.load()
+        with tempfile.TemporaryDirectory() as state, \
+             patch.object(mod, 'STATE', Path(state)), \
+             patch.object(mod.shutil, 'which', return_value='/usr/bin/limactl'), \
+             patch.object(mod, 'instances', return_value=[{'name': 'ironic-fake', 'status': 'Running'}]), \
+             patch.object(mod, 'run') as run:
+            with self.assertRaises(SystemExit):
+                mod.main(['down'])
+            run.assert_not_called()
+
+    def test_disk_reserve_distinguishes_new_install_from_existing_vm(self):
+        mod = self.load()
+        requested = {'backend': 'fake', 'memory': 6, 'node_memory': 4096}
+        with patch.object(mod.platform, 'system', return_value='Darwin'), \
+             patch.object(mod.platform, 'machine', return_value='arm64'), \
+             patch.object(mod, 'run', return_value=SimpleNamespace(stdout=str(24 * 2**30))), \
+             patch.object(mod.shutil, 'disk_usage', return_value=SimpleNamespace(free=19 * 2**30)):
+            with self.assertRaisesRegex(ValueError, '20 GiB'):
+                mod.preflight([], requested, 'ironic-fake')
+            mod.preflight([{'name': 'ironic-fake', 'status': 'Stopped'}], requested, 'ironic-fake')
+            with patch.object(mod.shutil, 'disk_usage', return_value=SimpleNamespace(free=4 * 2**30)):
+                with self.assertRaisesRegex(ValueError, '5 GiB'):
+                    mod.preflight([{'name': 'ironic-fake', 'status': 'Stopped'}], requested, 'ironic-fake')
+
+
+if __name__ == '__main__':
+    unittest.main()
