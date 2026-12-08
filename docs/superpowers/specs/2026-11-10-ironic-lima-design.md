@@ -236,3 +236,29 @@ storage capacity or Cinder attachment/block-I/O behavior. Fresh-install RAM
 defaults remain 8 GiB fake and 16 GiB VM with 4096 MiB backing nodes. Lower
 fresh-install budgets, M1/M2 TCG and concurrent deployments remain untested.
 See [validation](../../validation.md) for the evidence and exact scope.
+
+
+## AMD MI350P scheduling extension (2026-12-06)
+
+The additional requested model uses `CUSTOM_GPU_AMD_MI350P` and
+`lab-mi350p`, requesting one whole `CUSTOM_BAREMETAL` unit without assuming
+an unprovided GPU count. Fake mode appends two nodes to preserve its first
+six profiles. VM layouts cycle A100/H100/MI350P, leaving the default two-node
+layout unchanged and including AMD when at least three nodes are configured.
+No additional VM is started by this extension. Existing active-node and
+operator-maintenance protections apply when reseeding. Trait vocabulary is
+registered in Placement even for profiles absent from the configured nodes.
+This extends metadata scheduling only; no GPU device or driver is emulated.
+
+## Retained three-node VM expansion (2026-12-08)
+
+The user requested a real backing VM for MI350P. The retained lab now has three
+one-vCPU, 3072 MiB backing VMs with independent sparse 5 GiB disks, inside a
+15 GiB Lima guest. `lima-vm-3` maps to libvirt `node-2` and carries
+`CUSTOM_GPU_AMD_MI350P`. The A100/H100 UUIDs and disks remain intact. A targeted
+journaled enrollment helper supports interrupted execution without recreating
+existing resources. The new node UUID sorts after both original UUIDs so
+normal seeding preserves their profile assignments. Saved host and guest
+counts and DevStack's `IRONIC_VM_COUNT` are all three. `up` continues to reject
+implicit changes to existing hardware settings. See validation for live-test
+results and the distinction between scheduling metadata and GPU hardware.

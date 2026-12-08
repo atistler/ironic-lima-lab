@@ -25,12 +25,12 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn('--all', str(commands))
         self.assertEqual(mod.trait_commands('node', 'cpu', ['CUSTOM_SITE_WEST']), [])
 
-    def test_vm_node_count_alternates_profiles(self):
+    def test_vm_node_count_cycles_gpu_profiles(self):
         mod = load()
         with patch.dict(os.environ, {'LAB_NODE_COUNT': '5'}):
             self.assertEqual([profile for _, profile in mod.nodes('vm')],
-                             ['a100', 'h100', 'a100', 'h100', 'a100'])
-            self.assertEqual(len(mod.nodes('fake')), 6)
+                             ['a100', 'h100', 'mi350p', 'a100', 'h100'])
+            self.assertEqual(len(mod.nodes('fake')), 8)
         with patch.dict(os.environ, {'LAB_NODE_COUNT': '1'}):
             with self.assertRaisesRegex(ValueError, 'at least 2'):
                 mod.nodes('vm')
@@ -185,6 +185,8 @@ class ReviewTests(unittest.TestCase):
         cloud = mod.Cloud('fake')
         values = {}
         def osc(*args, **kwargs):
+            if args[:2] == ('trait', 'create'):
+                return ''
             if args[:2] == ('flavor', 'list'):
                 return [{'Name': value['name'], 'ID': key} for key, value in values.items()]
             if args[:2] == ('flavor', 'create'):
@@ -219,6 +221,9 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
             cloud.seed_flavors()
             self.assertEqual(len(values), len(mod.PROFILES))
+            registered = {call.args[2] for call in cloud.osc.call_args_list
+                          if call.args[:2] == ('trait', 'create')}
+            self.assertEqual(registered, mod.LAB_TRAITS)
             self.assertEqual(values[identifier]['properties'], mod.flavor_properties('cpu'))
             values[identifier]['properties'] = {}
             journal.write_text('{}')
@@ -273,7 +278,7 @@ class ReviewTests(unittest.TestCase):
                          [('ready', 'a100'), ('create', 'a100'), ('create', 'a100'),
                           ('ready', 'h100'), ('create', 'h100'), ('create', 'h100'), ('create', 'impossible')])
 
-    def test_five_node_verify_exhausts_three_a100_and_two_h100(self):
+    def test_five_node_verify_exhausts_each_gpu_profile(self):
         mod = load()
         cloud = mod.Cloud('vm')
         created = []
@@ -287,13 +292,13 @@ class ReviewTests(unittest.TestCase):
         with patch.dict(os.environ, {'LAB_NODE_COUNT': '5'}):
             cloud.verify()
         self.assertEqual([call.args[1] for call in cloud.assert_active.call_args_list],
-                         ['a100', 'a100', 'a100', 'h100', 'h100'])
+                         ['a100', 'a100', 'h100', 'h100', 'mi350p'])
         self.assertEqual([call.args[0] for call in cloud.wait_candidates.call_args_list],
-                         ['a100', 'a100', 'a100', 'h100', 'h100'])
+                         ['a100', 'a100', 'h100', 'h100', 'mi350p'])
         self.assertEqual([profile for profile, _ in created],
-                         ['a100', 'a100', 'a100', 'a100', 'h100', 'h100', 'h100', 'impossible'])
-        self.assertEqual(len(cloud.assert_no_host.call_args_list), 3)
-        self.assertTrue(all('exhausted' in call.args[0] for call in cloud.assert_no_host.call_args_list[:2]))
+                         ['a100', 'a100', 'a100', 'h100', 'h100', 'h100', 'mi350p', 'mi350p', 'impossible'])
+        self.assertEqual(len(cloud.assert_no_host.call_args_list), 4)
+        self.assertTrue(all('exhausted' in call.args[0] for call in cloud.assert_no_host.call_args_list[:3]))
 
 
 if __name__ == '__main__':

@@ -382,3 +382,70 @@ at those lower runtime sizes have not been tested.
 Guest installation evidence lives in `/opt/stack/lab-state/`, including
 `bootstrap.log` and `memory-samples.log`. Runtime credentials are private and
 are intentionally excluded from the repository.
+
+
+## AMD MI350P profile extension (December 6, 2026)
+
+Added model-only `CUSTOM_GPU_AMD_MI350P` and the `lab-mi350p` flavor. No GPU
+count is assumed. Fake mode appends two MI350P nodes after its existing six;
+VM layouts cycle A100/H100/MI350P, preserving the default two-node A100/H100
+layout. Verification and the boot-check CLI cover configured GPU profiles.
+The expanded offline suite passes all 98 tests, including model-only extra
+specs, candidate filtering, maintenance-safe trait replacement, layout and
+boot-check profile selection, and three-profile exhaustion/cleanup behavior.
+
+The running two-node VM lab was reseeded successfully: existing A100/H100
+nodes were preserved and the MI350P flavor was created with the expected
+whole-node resource request and required model trait. The initial MI350P
+candidate query exposed an unregistered Placement trait; seeding now registers
+all managed traits idempotently even when a model has no nodes. The follow-up
+query passed and returned an empty candidate set in this two-node layout. The two
+new fake nodes and a three-node VM deployment have not been exercised live;
+prior four-boot results apply to A100/H100, not MI350P GPU hardware or drivers.
+
+## MI350P backing VM expansion (December 8, 2026)
+
+Expanded the retained lab in place to three nodes. The outer Lima VM now has
+15 GiB RAM; each backing VM has one vCPU, 3072 MiB RAM and its own sparse
+5 GiB qcow2 disk. `latch-arm64` was stopped with the user's prior authorization;
+its disks were retained. The original A100/H100 node UUIDs and backing disks
+were preserved:
+
+| Profile | Ironic name | Ironic UUID | Libvirt domain |
+| --- | --- | --- | --- |
+| A100 | `lima-vm-1` | `26bcb3a6-d5b5-4366-8fbb-bce21d9a1832` | `node-1` |
+| H100 | `lima-vm-2` | `45564e50-8a61-49de-b989-4587af9dd704` | `node-0` |
+| MI350P | `lima-vm-3` | `b8858087-d14f-4875-92af-8a931a7c7f24` | `node-2` |
+
+The expansion helper journals new resource identities before mutation and
+refuses conflicting or busy resources. Its new Ironic UUID sorts after the
+existing two, preserving the seeder's profile assignments. Host settings,
+guest runtime configuration and DevStack's `IRONIC_VM_COUNT` are all three.
+Normal seeding completed, publishing MI350P's trait and unreserved whole-node
+inventory through Nova. Re-running the completed enrollment succeeded without
+recreating its disk, domain or Ironic node. All 111 offline tests passed,
+including 13 expansion tests; the installed client uses neither `--unmask`
+nor `node list --detail`.
+
+Live three-profile scheduling verification passed. Nova selected the A100,
+H100 and MI350P nodes listed above, with exactly one `CUSTOM_BAREMETAL`
+allocation on each matching provider. With all three servers held concurrently,
+an additional request for each occupied profile failed with `NoValidHost` and
+no allocation. The incompatible-trait request also failed as expected. Cleanup
+removed every test server and returned all three nodes to available. Evidence:
+`/opt/stack/lab-state/mi350p-scheduling-dec08.log`.
+
+The separate MI350P boot check also passed one complete deployment/login/delete
+cycle, including real IPA callback, image writing, SSH login, matching Nova
+metadata UUID, outbound HTTP and cleanup. Its evidence directory is
+`/opt/stack/lab-state/acceptance/20261208T064242Z-943b0b/`, and its captured output
+is `/opt/stack/lab-state/mi350p-boot-dec08.log`. The deployment used nested KVM
+on the running `6.8.0-151-generic` outer kernel; no kernel rollback or manual
+backing-VM reset was needed.
+
+A normal `./lab up --backend vm` resume then completed successfully and
+preserved all three configured nodes. Final checks found no Nova servers,
+all three Ironic nodes available with no maintenance holds or instance UUIDs,
+all backing VMs powered off, all four Neutron agents alive and enabled, zero
+failed systemd units and no kernel OOM-kill reports since the outer VM boot.
+The final offline suite passed 111 tests and `git diff --check` was clean.

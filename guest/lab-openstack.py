@@ -20,20 +20,27 @@ PROFILES = {
     'cpu': [],
     'a100': ['CUSTOM_GPU_A100', 'CUSTOM_GPU_COUNT_4'],
     'h100': ['CUSTOM_GPU_H100', 'CUSTOM_GPU_COUNT_8'],
+    'mi350p': ['CUSTOM_GPU_AMD_MI350P'],
     'impossible': ['CUSTOM_GPU_A100', 'CUSTOM_GPU_COUNT_8'],
 }
+GPU_PROFILES = ('a100', 'h100', 'mi350p')
 LAB_TRAITS = frozenset(trait for traits in PROFILES.values() for trait in traits)
 
 
 def nodes(backend):
     if backend == 'fake':
-        profiles = ['cpu', 'cpu', 'a100', 'a100', 'h100', 'h100']
+        profiles = ['cpu', 'cpu', 'a100', 'a100', 'h100', 'h100', 'mi350p', 'mi350p']
     else:
         count = int(os.getenv('LAB_NODE_COUNT', '2'))
         if count < 2:
-            raise ValueError('LAB_NODE_COUNT must be at least 2 for both GPU profiles')
-        profiles = [('a100', 'h100')[index % 2] for index in range(count)]
+            raise ValueError('LAB_NODE_COUNT must be at least 2')
+        profiles = [GPU_PROFILES[index % len(GPU_PROFILES)] for index in range(count)]
     return [(f'lima-{backend}-{index + 1}', profile) for index, profile in enumerate(profiles)]
+
+
+def gpu_profiles(backend):
+    """GPU profiles present in this backend's configured node layout."""
+    return tuple(dict.fromkeys(profile for _, profile in nodes(backend) if profile in GPU_PROFILES))
 
 
 def flavor_properties(profile):
@@ -327,6 +334,11 @@ class Cloud:
                     path.unlink(missing_ok=True)
 
     def seed_flavors(self):
+        # A flavor can reference a model absent from this backend's nodes.
+        # Register its vocabulary so Placement returns no candidates rather
+        # than rejecting the query as an unknown trait. PUT is idempotent.
+        for trait in sorted(LAB_TRAITS):
+            self.osc('trait', 'create', trait, output=False)
         state = Path(os.getenv('LAB_STATE_DIR', '/opt/stack/lab-state'))
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = state / 'flavor-ownership.json'
@@ -501,7 +513,7 @@ class Cloud:
         selected = []
         prefix = 'lab-check-' + uuid.uuid4().hex[:8]
         try:
-            for profile in ('a100', 'h100'):
+            for profile in gpu_profiles(self.backend):
                 count = sum(p == profile for _, p in nodes(self.backend))
                 for index in range(count):
                     self.wait_candidates(profile)

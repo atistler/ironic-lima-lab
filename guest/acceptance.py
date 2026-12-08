@@ -305,8 +305,8 @@ def main():
     parser.add_argument('--backend', choices=['fake', 'vm'], default='fake')
     parser.add_argument('command', choices=['horizon', 'network', 'vm-boot', 'all'])
     parser.add_argument('--cycles', type=int, default=2)
-    parser.add_argument('--profile', choices=['a100', 'h100'],
-                        help='check only this VM profile; default checks both backing nodes')
+    parser.add_argument('--profile', choices=['a100', 'h100', 'mi350p'],
+                        help='check only this VM profile; default checks all configured GPU profiles')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('--cycles must be positive')
@@ -321,7 +321,7 @@ def main():
     if args.command in ('network', 'all'):
         neutron(cloud, directory)
     if args.command == 'vm-boot' or args.command == 'all' and args.backend == 'vm':
-        profiles = (args.profile,) if args.profile else ('a100', 'h100')
+        profiles = (args.profile,) if args.profile else mod.gpu_profiles(args.backend)
         vm_boot(cloud, mod, directory, args.cycles, profiles=profiles)
 
 

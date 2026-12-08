@@ -16,7 +16,7 @@ class CloudModule:
 class CloudTests(CloudModule, unittest.TestCase):
     def test_exact_profiles_and_backend_inventory(self):
         cloud = self.load()
-        self.assertEqual([p for _, p in cloud.nodes('fake')], ['cpu', 'cpu', 'a100', 'a100', 'h100', 'h100'])
+        self.assertEqual([p for _, p in cloud.nodes('fake')], ['cpu', 'cpu', 'a100', 'a100', 'h100', 'h100', 'mi350p', 'mi350p'])
         self.assertEqual([p for _, p in cloud.nodes('vm')], ['a100', 'h100'])
         self.assertEqual(cloud.PROFILES['a100'], ['CUSTOM_GPU_A100', 'CUSTOM_GPU_COUNT_4'])
         self.assertEqual(cloud.PROFILES['h100'], ['CUSTOM_GPU_H100', 'CUSTOM_GPU_COUNT_8'])

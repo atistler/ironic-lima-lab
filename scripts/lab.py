@@ -252,7 +252,7 @@ def _main(argv=None):
             if requested['node_count'] < 2:
                 raise ValueError('At least two backing nodes are required for A100 and H100 trait profiles.')
             if options.backend == 'fake' and options.node_count is not None:
-                raise ValueError('--node-count applies only to the VM backend; fake mode has six fixed profiles.')
+                raise ValueError('--node-count applies only to the VM backend; fake mode has eight fixed nodes.')
             if saved:
                 check_existing(saved, requested)
             if found and not saved:

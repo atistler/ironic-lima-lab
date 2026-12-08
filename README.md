@@ -42,7 +42,7 @@ remain reachable from inside Lima.
 
 | Backend | Ironic nodes | What happens during deployment | Initial outer VM budget |
 | --- | --- | --- | --- |
-| `fake` | Six fake-hardware nodes | Ironic simulates operations; no PXE packet, guest OS, or SSH target exists | 4 CPUs, 8 GiB RAM, 40 GiB sparse disk |
+| `fake` | Eight fake-hardware nodes | Ironic simulates operations; no PXE packet, guest OS, or SSH target exists | 4 CPUs, 8 GiB RAM, 40 GiB sparse disk |
 | `vm` | Two ARM64 QEMU/libvirt VMs by default, with emulated Redfish BMCs | Ironic powers on the VM, network-boots IPA, writes its disk image, then boots the guest OS | 4 CPUs, 16 GiB RAM, 40 GiB sparse disk |
 
 These are fresh-install defaults, **not measured minimum requirements**.
@@ -98,6 +98,10 @@ resource/guest-disk persistence and service checks passed. All four final
 serial boots also passed at that outer budget, with no OOM kills or swap
 activity in the recorded two-hour window. A bounded 256 MiB Glance checksum
 roundtrip and Cinder 1 GiB volume lifecycle passed with owned-resource cleanup.
+The retained lab now uses a 15 GiB outer VM and three 3 GiB backing VMs for
+A100, H100 and MI350P. Three-profile scheduling and exhaustion checks passed,
+as did a complete MI350P deployment, SSH, metadata, outbound HTTP and cleanup
+cycle.
 See
 [the validation record](docs/validation.md) for observations and limits.
 
@@ -153,7 +157,7 @@ backend at a time and explicitly stop any other VM when necessary.
 
 Initial sizing overrides are available through `--cpus`, `--memory` (outer RAM
 in GiB), `--node-memory` (each backing VM's RAM in MiB), and
-`--node-count` (at least two, alternating A100/H100 profiles). Increasing the
+`--node-count` (at least two, cycling A100/H100/MI350P profiles). Increasing the
 node count also requires enough outer RAM: 6 GiB plus all backing-node RAM.
 `--deploy-timeout` sets the client wait and Ironic deployment-callback deadline; defaults
 are 2400 seconds with KVM and 7200 seconds with explicit TCG. The CLI preserves
@@ -181,10 +185,62 @@ to zero. Their small RAM/vCPU/disk fields do not emulate GPU hardware.
 
 | Flavor | Required traits | Fake nodes | Default VM nodes |
 | --- | --- | --- | --- |
-| `lab-cpu` | None | Any of six | Any of two |
+| `lab-cpu` | None | Any of eight | Any of two |
 | `lab-a100` | `CUSTOM_GPU_A100`, `CUSTOM_GPU_COUNT_4` | Two | One |
 | `lab-h100` | `CUSTOM_GPU_H100`, `CUSTOM_GPU_COUNT_8` | Two | One |
+| `lab-mi350p` | `CUSTOM_GPU_AMD_MI350P` | Two | None; third VM node when configured |
 | `lab-impossible` | `CUSTOM_GPU_A100`, `CUSTOM_GPU_COUNT_8` | None | None |
+
+MI350P is a model-only profile: no GPU count is assumed. Its flavor requests
+`resources:CUSTOM_BAREMETAL=1`, zero standard VCPU/MEMORY_MB/DISK_GB
+resources, and `trait:CUSTOM_GPU_AMD_MI350P=required`. All profiles describe
+scheduling metadata; the ARM64 guest provides no AMD or NVIDIA device/driver.
+
+Fake mode appends MI350P nodes as `lima-fake-7` and `lima-fake-8`, preserving
+the original six node profiles. Run `./lab seed --backend fake` after starting
+that backend to add them. A two-VM installation keeps A100/H100;
+its MI350P candidate list is empty. A **fresh** three-node VM installation can
+use `./lab up --backend vm --node-count 3 --memory 18` with the default 4 GiB
+backing nodes, subject to host RAM preflight. `up` never changes an existing
+node count. The retained lab was expanded explicitly to three 3072 MiB backing
+nodes and a 15 GiB outer VM, preserving the A100/H100 identities and disks.
+Its third node is `lima-vm-3` / libvirt `node-2`, with the MI350P trait.
+VM profiles cycle A100/H100/MI350P in sorted UUID order; upgrading an older
+layout with more than two nodes can reprofile idle nodes during seed, and
+refuses mismatching active nodes. Scheduling verification tests every GPU
+profile configured in that backend. Boot acceptance defaults to those same
+profiles; select AMD alone with `--profile mi350p` when an AMD node exists.
+
+```sh
+./lab candidates --backend fake mi350p
+./lab openstack --backend fake -- server create amd-test \
+  --flavor lab-mi350p --image IMAGE_ID --network private
+./lab boot-check --backend vm -- --profile mi350p --cycles 1
+```
+
+For the retained three-node VM lab, inspect candidates for each model:
+
+```sh
+./lab candidates --backend vm a100
+./lab candidates --backend vm h100
+./lab candidates --backend vm mi350p
+./lab verify --backend vm
+```
+
+`verify` boots one server per GPU profile, checks the selected Ironic node's
+traits and whole-node Placement allocation, and holds earlier servers while
+checking later profiles. It also checks that a second request for each occupied
+profile fails with `NoValidHost`, then deletes its test servers. To exercise
+deployment and SSH login serially for all three profiles, use
+`./lab boot-check --backend vm -- --cycles 1`.
+
+The targeted guest helper `guest/add-mi350p.py` records its resource identities
+in `/opt/stack/lab-state/mi350p-expansion.json` before enrollment. It is for
+expanding an idle two-node lab after an explicit outer-memory resize; it does
+not resize Lima or change host settings. Interrupted enrollment can be retried
+with the same journal. It refuses conflicting resources and never deletes
+existing nodes or disks. The host's saved `node_count`, guest runtime count and
+DevStack `IRONIC_VM_COUNT` must all be three before normal reseeding/resuming.
 
 `lab-cpu` is a generic whole-node flavor: it can also select a GPU-labelled node.
 Count traits describe exact profiles; they do not mean “at least this many” or
@@ -258,7 +314,8 @@ minimum should be inferred from scheduler checks or OS-only boot.
 ```
 
 By default, `boot-check` runs two deployment/login/delete cycles for each
-profile, A100 and H100: four serial boots in total. It uses an ephemeral SSH
+configured GPU profile: four serial boots for the default A100/H100 layout,
+or six for a three-profile layout. It uses an ephemeral SSH
 keypair, deploys each selected node, logs in to the final OS, inspects its filesystem and network, verifies that Nova
 metadata identifies the same server, checks outbound HTTP/DNS, and requires
 node-specific IPA heartbeat and image-write evidence in Ironic's journal.
