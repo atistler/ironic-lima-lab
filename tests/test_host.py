@@ -69,6 +69,27 @@ class HostTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '5 GiB'):
                     mod.preflight([{'name': 'ironic-fake', 'status': 'Stopped'}], requested, 'ironic-fake')
 
+    def test_two_gib_host_reserve_and_explicit_memory_overcommit(self):
+        mod = self.load()
+        current = [{'name': 'latch-arm64', 'status': 'Running', 'memory': 8 * 2**30}]
+        requested = {'backend': 'fake', 'memory': 14, 'node_memory': 3072}
+        with patch.object(mod.platform, 'system', return_value='Darwin'), \
+             patch.object(mod.platform, 'machine', return_value='arm64'), \
+             patch.object(mod, 'run', return_value=SimpleNamespace(stdout=str(24 * 2**30))), \
+             patch.object(mod.shutil, 'disk_usage', return_value=SimpleNamespace(free=40 * 2**30)):
+            mod.preflight(current, requested, 'ironic-fake')
+            requested['memory'] = 15
+            with self.assertRaisesRegex(ValueError, 'less than 2 GiB'):
+                mod.preflight(current, requested, 'ironic-fake')
+            mod.preflight(current, requested, 'ironic-fake', allow_memory_overcommit=True)
+            requested.update(backend='vm', memory=12, node_count=3, accelerator='tcg')
+            with self.assertRaisesRegex(ValueError, 'all configured backing nodes'):
+                mod.preflight(current, requested, 'ironic-vm')
+            mod.preflight(current, requested, 'ironic-vm', allow_memory_overcommit=True)
+            with patch.object(mod.shutil, 'disk_usage', return_value=SimpleNamespace(free=4 * 2**30)):
+                with self.assertRaisesRegex(ValueError, '20 GiB'):
+                    mod.preflight(current, requested, 'ironic-vm', allow_memory_overcommit=True)
+
 
 if __name__ == '__main__':
     unittest.main()

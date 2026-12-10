@@ -63,6 +63,7 @@ if [[ -f "$state/installed" ]]; then
         systemctl restart devstack@ir-cond.service
         rm "$deadline_pending"
     fi
+    python3 /opt/ironic-lab/tune-services.py
     echo 'Existing stack resumed; source and data retained.'
     exit 0
 fi
@@ -209,4 +210,5 @@ find /opt/stack/devstack/files -maxdepth 1 -type f \( -name '*.img' -o -name '*.
 date -u +%FT%TZ > "$state/installed"
 chown -R stack:stack "$state"
 bash /opt/ironic-lab/resume.sh
+python3 /opt/ironic-lab/tune-services.py
 echo 'DevStack installation complete.'
