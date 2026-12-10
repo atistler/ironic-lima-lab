@@ -1,25 +1,18 @@
 """Persist lab runtime values and update Ironic's supported callback deadline."""
 import argparse
-import os
-import tempfile
 from pathlib import Path
 import re
 
 
+if __package__:
+    from .config_files import atomic_write, set_options
+else:
+    from config_files import atomic_write, set_options
+
+
 def callback_config(text, timeout):
     """Update only the active conductor option, preserving unrelated config."""
-    section = re.search(r'^\[conductor\]\s*\n', text, re.M)
-    if section is None:
-        return text.rstrip() + f'\n\n[conductor]\ndeploy_callback_timeout = {timeout}\n'
-    following = re.search(r'^\[', text[section.end():], re.M)
-    end = section.end() + following.start() if following else len(text)
-    body = text[section.end():end]
-    option = re.compile(r'^[ \t]*deploy_callback_timeout[ \t]*=[^\n]*', re.M)
-    if option.search(body):
-        body = option.sub(f'deploy_callback_timeout = {timeout}', body)
-    else:
-        body = f'deploy_callback_timeout = {timeout}\n' + body
-    return text[:section.end()] + body + text[end:]
+    return set_options(text, 'conductor', {'deploy_callback_timeout': timeout}, prepend=True)
 
 
 def apply(config, timeout, pending=None):
@@ -33,19 +26,7 @@ def apply(config, timeout, pending=None):
         return False
     if pending is not None:
         pending.touch(exist_ok=True)
-    original_stat = config.stat()
-    descriptor, temporary = tempfile.mkstemp(prefix='.' + config.name + '-', dir=config.parent)
-    try:
-        with os.fdopen(descriptor, 'w') as output:
-            os.fchown(output.fileno(), original_stat.st_uid, original_stat.st_gid)
-            os.fchmod(output.fileno(), original_stat.st_mode & 0o7777)
-            output.write(updated)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, config)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    atomic_write(config, updated)
     return True
 
 

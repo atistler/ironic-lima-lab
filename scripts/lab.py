@@ -205,6 +205,71 @@ def parser():
     return p
 
 
+def requested_settings(options, saved):
+    """Resolve CLI overrides against saved settings and fresh-install defaults."""
+    accelerator = options.accelerator or saved.get('accelerator', 'auto')
+    defaults = {
+        'cpus': 4,
+        'memory': 8 if options.backend == 'fake' else 16,
+        'node_memory': 4096,
+        'node_count': 2,
+        'deploy_timeout': 7200 if accelerator == 'tcg' else 2400,
+    }
+    requested = {'backend': options.backend, 'accelerator': accelerator}
+    for key, default in defaults.items():
+        override = getattr(options, key)
+        requested[key] = saved.get(key, default) if override is None else override
+    if any(requested[k] <= 0 for k in ('cpus', 'memory', 'node_memory', 'deploy_timeout')):
+        raise ValueError('CPU, RAM and deployment deadline values must be positive.')
+    if requested['node_count'] < 2:
+        raise ValueError('At least two backing nodes are required for A100 and H100 trait profiles.')
+    if options.backend == 'fake' and options.node_count is not None:
+        raise ValueError('--node-count applies only to the VM backend; fake mode has eight fixed nodes.')
+    return requested
+
+
+def start_lab(options, current, found, saved):
+    """Create or resume a lab after the dispatcher has verified its ownership."""
+    name = 'ironic-' + options.backend
+    folder = STATE / options.backend
+    record = folder / 'settings.json'
+    requested = requested_settings(options, saved)
+    if saved:
+        check_existing(saved, requested)
+    if found and not saved:
+        raise ValueError(f'{name} already exists without this workspace settings; refusing to adopt it.')
+    if found is None or found['status'] != 'Running':
+        preflight(current, requested, name, allow_memory_overcommit=options.allow_memory_overcommit)
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE, 0o700)
+    if found is None:
+        config = folder / 'lima.json'
+        token = str(uuid.uuid4())
+        config.write_text(json.dumps(vm_config(options.backend, requested['cpus'], requested['memory'],
+                                               requested['accelerator'], token), indent=2))
+        # Pending settings never authorize an existing instance. Bind identity
+        # after create succeeds and before starting or writing into the guest.
+        saved = dict(requested, schema=2, creation_token=token)
+        write_record(record, saved)
+        run('limactl', 'create', '--tty=false', '--name=' + name, config)
+        created = next(v for v in instances() if v['name'] == name)
+        saved = recover_creation(saved, created)
+        write_record(record, saved)
+        run('limactl', 'start', '--tty=false', name)
+    elif found['status'] != 'Running':
+        run('limactl', 'start', '--tty=false', name)
+    sync_guest(name)
+    if options.backend == 'vm' and requested['accelerator'] == 'auto':
+        guest(name, 'sudo', 'test', '-r', '/dev/kvm')
+    guest(name, 'sudo', 'env', 'LAB_BACKEND=' + options.backend,
+          'LAB_ACCELERATOR=' + requested['accelerator'], 'LAB_NODE_MEMORY=' + str(requested['node_memory']),
+          'LAB_NODE_COUNT=' + str(requested['node_count']), 'LAB_DEPLOY_TIMEOUT=' + str(requested['deploy_timeout']),
+          'bash', '/opt/ironic-lab/bootstrap.sh', options.backend)
+    cloud(name, ['python3', '/opt/ironic-lab/lab-openstack.py', '--backend', options.backend, 'seed'])
+    print(f'Horizon: http://127.0.0.1:{8080 if options.backend == "fake" else 8081}/dashboard')
+    print(f'Credentials: ./lab credentials --backend {options.backend}')
+
+
 def _main(argv=None):
     p = parser()
     # Keep everything following -- byte-for-byte as subprocess arguments.
@@ -248,52 +313,7 @@ def _main(argv=None):
         if found:
             verify_owner(saved, found)
         if options.command == 'up':
-            requested = {'backend': options.backend, 'cpus': options.cpus if options.cpus is not None else saved.get('cpus', 4),
-                         'memory': options.memory if options.memory is not None else saved.get('memory', 8 if options.backend == 'fake' else 16),
-                         'accelerator': options.accelerator or saved.get('accelerator', 'auto'),
-                         'node_memory': options.node_memory if options.node_memory is not None else saved.get('node_memory', 4096),
-                         'node_count': options.node_count if options.node_count is not None else saved.get('node_count', 2),
-                         'deploy_timeout': options.deploy_timeout if options.deploy_timeout is not None else saved.get('deploy_timeout', 7200 if (options.accelerator or saved.get('accelerator')) == 'tcg' else 2400)}
-            if any(requested[k] <= 0 for k in ('cpus', 'memory', 'node_memory', 'deploy_timeout')):
-                raise ValueError('CPU, RAM and deployment deadline values must be positive.')
-            if requested['node_count'] < 2:
-                raise ValueError('At least two backing nodes are required for A100 and H100 trait profiles.')
-            if options.backend == 'fake' and options.node_count is not None:
-                raise ValueError('--node-count applies only to the VM backend; fake mode has eight fixed nodes.')
-            if saved:
-                check_existing(saved, requested)
-            if found and not saved:
-                raise ValueError(f'{name} already exists without this workspace settings; refusing to adopt it.')
-            if found is None or found['status'] != 'Running':
-                preflight(current, requested, name, allow_memory_overcommit=options.allow_memory_overcommit)
-            folder.mkdir(parents=True, exist_ok=True)
-            os.chmod(STATE, 0o700)
-            if found is None:
-                config = folder / 'lima.json'
-                token = str(uuid.uuid4())
-                config.write_text(json.dumps(vm_config(options.backend, requested['cpus'], requested['memory'],
-                                                       requested['accelerator'], token), indent=2))
-                # Pending settings never authorize an existing instance. Bind identity
-                # after create succeeds and before starting or writing into the guest.
-                saved = dict(requested, schema=2, creation_token=token)
-                write_record(record, saved)
-                run('limactl', 'create', '--tty=false', '--name=' + name, config)
-                created = next(v for v in instances() if v['name'] == name)
-                saved = recover_creation(saved, created)
-                write_record(record, saved)
-                run('limactl', 'start', '--tty=false', name)
-            elif found['status'] != 'Running':
-                run('limactl', 'start', '--tty=false', name)
-            sync_guest(name)
-            if options.backend == 'vm' and requested['accelerator'] == 'auto':
-                guest(name, 'sudo', 'test', '-r', '/dev/kvm')
-            guest(name, 'sudo', 'env', 'LAB_BACKEND=' + options.backend,
-                  'LAB_ACCELERATOR=' + requested['accelerator'], 'LAB_NODE_MEMORY=' + str(requested['node_memory']),
-                  'LAB_NODE_COUNT=' + str(requested['node_count']), 'LAB_DEPLOY_TIMEOUT=' + str(requested['deploy_timeout']),
-                  'bash', '/opt/ironic-lab/bootstrap.sh', options.backend)
-            cloud(name, ['python3', '/opt/ironic-lab/lab-openstack.py', '--backend', options.backend, 'seed'])
-            print(f'Horizon: http://127.0.0.1:{8080 if options.backend == "fake" else 8081}/dashboard')
-            print(f'Credentials: ./lab credentials --backend {options.backend}')
+            start_lab(options, current, found, saved)
         elif options.command == 'down':
             if found and found['status'] == 'Running':
                 run('limactl', 'stop', name)
