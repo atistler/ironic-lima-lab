@@ -120,6 +120,11 @@ IRONIC_GRUB2_SHIM_FILE=/usr/lib/shim/shimaa64.efi.signed
 IRONIC_GRUB2_FILE=/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed
 IRONIC_GRUB2_NETWORK_FILE=/usr/lib/grub/arm64-efi-signed/grubnetaa64.efi.signed
 EOF
+if (( ${LAB_NODE_MEMORY:-4096} <= 2048 )); then
+    # Avoid the initial tmpfs root's size limit while expanding the DIB IPA.
+    # This does not reduce the RAM occupied by IPA or establish a viable size.
+    echo 'IRONIC_EXTRA_PXE_PARAMS=rootfstype=ramfs'
+fi
 fi
 cat <<EOF
 
@@ -153,7 +158,7 @@ max_overflow=2
 [DEFAULT]
 api_workers=1
 rpc_workers=1
-rpc_state_report_workers=1
+rpc_state_report_workers=0
 [database]
 max_pool_size=3
 max_overflow=2

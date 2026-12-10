@@ -158,7 +158,7 @@ def cloud(name, args):
                   json.loads((STATE / name.removeprefix('ironic-') / 'settings.json').read_text())).items()), *args]))
 
 
-def preflight(current, requested, name):
+def preflight(current, requested, name, *, allow_memory_overcommit=False):
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise ValueError('This profile requires an Apple Silicon Mac with Lima VZ.')
     total = int(run('sysctl', '-n', 'hw.memsize', capture=True).stdout) / 2**30
@@ -166,11 +166,16 @@ def preflight(current, requested, name):
     for vm in other:
         print(f"Other running VM: {vm['name']} ({vm['memory'] / 2**30:g} GiB); leaving it unchanged.", flush=True)
     committed = sum(v['memory'] / 2**30 for v in other)
-    if requested['memory'] + committed > total - 4:
-        raise ValueError(f"Requested {requested['memory']} GiB plus {committed:g} GiB in other VMs "
-                         f"leaves less than 4 GiB of {total:g} GiB for macOS. Stop an unneeded VM explicitly first.")
+    memory_warnings = []
+    if requested['memory'] + committed > total - 2:
+        memory_warnings.append(f"Requested {requested['memory']} GiB plus {committed:g} GiB in other VMs "
+                               f"leaves less than 2 GiB of {total:g} GiB for macOS.")
     if requested['memory'] < (6 if requested['backend'] == 'fake' else 6 + requested.get('node_count', 2) * requested['node_memory'] / 1024):
-        raise ValueError('Memory budget is below 6 GiB for services plus the configured backing nodes.')
+        memory_warnings.append('Memory budget is below 6 GiB for services plus all configured backing nodes running together.')
+    if memory_warnings and not allow_memory_overcommit:
+        raise ValueError(' '.join(memory_warnings) + ' Stop an unneeded VM, or explicitly use --allow-memory-overcommit for a reduced-memory trial.')
+    for warning in memory_warnings:
+        print('lab: Memory overcommit allowed: ' + warning, file=sys.stderr, flush=True)
     if requested['backend'] == 'vm' and requested['accelerator'] == 'auto':
         brand = run('sysctl', '-n', 'machdep.cpu.brand_string', capture=True).stdout.strip()
         if 'Apple M1' in brand or 'Apple M2' in brand or int(platform.mac_ver()[0].split('.')[0]) < 15:
@@ -190,6 +195,8 @@ def parser():
     p.add_argument('--backend', choices=['fake', 'vm'], default='fake')
     p.add_argument('--cpus', type=int)
     p.add_argument('--memory', type=int, help='outer VM RAM, GiB')
+    p.add_argument('--allow-memory-overcommit', action='store_true',
+                   help='allow up below the 2 GiB macOS reserve or the all-nodes RAM budget; may swap or time out')
     p.add_argument('--node-memory', type=int, help='each backing node RAM, MiB (initially 4096)')
     p.add_argument('--accelerator', choices=['auto', 'tcg'])
     p.add_argument('--node-count', type=int, help='VM backing nodes (at least two, default two)')
@@ -258,7 +265,7 @@ def _main(argv=None):
             if found and not saved:
                 raise ValueError(f'{name} already exists without this workspace settings; refusing to adopt it.')
             if found is None or found['status'] != 'Running':
-                preflight(current, requested, name)
+                preflight(current, requested, name, allow_memory_overcommit=options.allow_memory_overcommit)
             folder.mkdir(parents=True, exist_ok=True)
             os.chmod(STATE, 0o700)
             if found is None:

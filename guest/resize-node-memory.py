@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resize both idle VM-backed lab nodes; run as root inside ironic-vm.
+"""Resize configured idle VM-backed lab nodes; run as root inside ironic-vm.
 
 This changes persistent libvirt XML and Ironic properties only. It neither boots
 nodes nor establishes that a memory size can deploy IPA or run the guest OS.
@@ -7,6 +7,7 @@ nodes nor establishes that a memory size can deploy IPA or run the guest OS.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -82,12 +83,14 @@ def powered_off(commands, identifier):
         raise RuntimeError(f'refusing running/non-shutoff domain {identifier}')
 
 
-def resize(commands, memory):
+def resize(commands, memory, names=NAMES):
     if memory not in SIZES:
         raise ValueError(f'memory must be one of {SIZES}')
     records = []
     # Resolve only explicitly named lab nodes, never enumerate/mutate all domains.
-    for name in NAMES:
+    if len(names) < 2 or len(set(names)) != len(names):
+        raise ValueError('at least two distinct lab node names are required')
+    for name in names:
         node = commands.osc('baremetal', 'node', 'show', name)
         if node.get('name') != name:
             raise RuntimeError(f'expected lab node {name}')
@@ -102,8 +105,8 @@ def resize(commands, memory):
         records.append({'node': node, 'domain': domain, 'xml': xml,
                         'has_memory': 'memory_mb' in properties,
                         'memory': properties.get('memory_mb')})
-    if len({record['domain'] for record in records}) != 2:
-        raise RuntimeError('two lab nodes unexpectedly refer to the same domain')
+    if len({record['domain'] for record in records}) != len(names):
+        raise RuntimeError('lab nodes unexpectedly refer to the same domain')
 
     held, changed = [], []
     try:
@@ -180,9 +183,11 @@ def main():
     os.environ['LC_ALL'] = 'C'
     # The persisted DevStack configuration distinguishes the fake backend.
     config = Path('/opt/stack/devstack/local.conf').read_text()
-    if 'IRONIC_VM_COUNT=2' not in config.splitlines() or 'IRONIC_DEPLOY_DRIVER=redfish' not in config.splitlines():
-        parser.error('guest configuration is not the two-node VM backend')
-    print(json.dumps(resize(Commands(), args.memory_mib), indent=2))
+    count = re.search(r'^IRONIC_VM_COUNT=([0-9]+)$', config, re.M)
+    if count is None or int(count[1]) < 2 or 'IRONIC_DEPLOY_DRIVER=redfish' not in config.splitlines():
+        parser.error('guest configuration is not the VM backend with at least two nodes')
+    names = tuple(f'lima-vm-{index}' for index in range(1, int(count[1]) + 1))
+    print(json.dumps(resize(Commands(), args.memory_mib, names), indent=2))
     print('Persistent memory changed. Run real deploy/login/delete/redeploy checks before recording a viable size.')
 
 

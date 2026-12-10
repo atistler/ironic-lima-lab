@@ -12,13 +12,13 @@ spec.loader.exec_module(mod)
 
 
 class FakeCommands:
-    def __init__(self):
+    def __init__(self, names=mod.NAMES):
         self.nodes = {}
         self.xml = {}
         self.states = {}
         self.calls = []
         self.fail_property_once = False
-        for index, name in enumerate(mod.NAMES):
+        for index, name in enumerate(names):
             nodeid, domain = f'node-{index}', f'domain-{index}'
             self.nodes[nodeid] = {'uuid': nodeid, 'name': name, 'driver': 'redfish',
                 'driver_info': {'redfish_system_id': '/redfish/v1/Systems/' + domain},
@@ -64,6 +64,21 @@ class FakeCommands:
 
 
 class ResizeTests(unittest.TestCase):
+    def test_three_configured_nodes_resize_and_reject_busy_third(self):
+        names = ('lima-vm-1', 'lima-vm-2', 'lima-vm-3')
+        commands = FakeCommands(names)
+        commands.nodes['node-2']['instance_uuid'] = 'existing-server'
+        before = copy.deepcopy(commands.xml)
+        with self.assertRaisesRegex(RuntimeError, 'busy/associated'):
+            mod.resize(commands, 2048, names)
+        self.assertEqual(commands.xml, before)
+        commands.nodes['node-2']['instance_uuid'] = None
+        result = mod.resize(commands, 2048, names)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(commands.nodes['node-2']['properties']['memory_mb'], '2048')
+        self.assertEqual(ET.fromstring(commands.xml['domain-2']).findtext('memory'), '2048')
+        self.assertEqual(commands.xml['unrelated'], '<domain>untouched</domain>')
+
     def test_missing_original_memory_can_be_set(self):
         commands = FakeCommands()
         for node in commands.nodes.values():

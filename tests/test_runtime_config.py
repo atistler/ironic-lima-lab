@@ -58,3 +58,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('IRONIC_VM_COUNT=4', output)
         self.assertIn('IRONIC_CALLBACK_TIMEOUT=7200', output)
         self.assertNotIn('build_timeout=', output)
+        self.assertNotIn('IRONIC_EXTRA_PXE_PARAMS=', output)
+        environment['LAB_NODE_MEMORY'] = '2048'
+        output = subprocess.check_output(['bash', str(Path(__file__).resolve().parents[1] / 'guest/configure.sh')],
+                                         text=True, env=environment)
+        self.assertIn('IRONIC_EXTRA_PXE_PARAMS=rootfstype=ramfs', output)

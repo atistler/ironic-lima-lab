@@ -449,3 +449,160 @@ all three Ironic nodes available with no maintenance holds or instance UUIDs,
 all backing VMs powered off, all four Neutron agents alive and enabled, zero
 failed systemd units and no kernel OOM-kill reports since the outer VM boot.
 The final offline suite passed 111 tests and `git diff --check` was clean.
+
+## December 10: 12 GiB with three serial GPU deployments
+
+At the user's request, the stopped `ironic-vm` was explicitly resized from
+15 GiB to 12 GiB. The three backing nodes retained 1 vCPU, 3072 MiB RAM and
+their existing disks and identities. The unrelated 8 GiB `latch-arm64` remained
+running throughout; its host-agent PID was unchanged at 9537. The workspace's
+saved VM memory now matches Lima's 12 GiB configuration. The pre-trial settings
+are preserved in ignored `.state/vm/settings-before-serial12.json`.
+
+One serial deploy/login/delete cycle passed for each of A100, H100 and MI350P.
+Each request selected the matching Ironic node and consumed one whole-node
+`CUSTOM_BAREMETAL` allocation. All three cycles included IPA callback and image
+write evidence, SSH, matching Nova metadata UUID, outbound HTTP/DNS, and owned
+resource cleanup. The runner sampled domain power state every five seconds:
+the maximum number of active backing VMs was one. It finished with no running
+backing domains and no Nova servers after 1873 seconds (about 31 minutes).
+
+Evidence inside the guest:
+
+* `/opt/stack/lab-state/serial12-20261210T150826Z/summary.json`
+* `/opt/stack/lab-state/serial12-20261210T150826Z/runner.log`
+* `/opt/stack/lab-state/serial12-20261210T150826Z/domains.jsonl`
+* `/opt/stack/lab-state/serial12-20261210T150826Z/memory.jsonl`
+* `/opt/stack/lab-state/serial12-20261210T150826Z/acceptance/20261210T150828Z-7c7f56/`
+
+The 188 ten-second memory samples had a minimum `MemAvailable` of 4,590,324 KiB
+(about 4.4 GiB), zero OOM kills, and maximum memory PSI `avg10` of 0.00. The
+outer Linux VM has no swap configured. macOS did use swap: spot checks showed
+roughly 7–9 GiB used, fluctuating during the run. Those checks do not establish
+a continuous host swap rate or peak. This is a passing serial trial with the
+recorded artifact and software, not a proven minimum or a simultaneous-IPA
+deployment result.
+
+Per the user's preference, host preflight now reserves 2 GiB for macOS. New
+`--allow-memory-overcommit` explicitly permits starting below either the host
+reserve or the all-backing-nodes memory budget, with warnings. It preserves
+disk-space, identity and accelerator checks and is not persisted as a blanket
+override. Starting this retained three-node lab at 12 GiB therefore uses
+`./lab up --backend vm --allow-memory-overcommit`. The offline suite passed
+112 tests, including the reserve boundary and override checks.
+
+The beginner guide's Placement usage/inventory and Ironic port queries were
+verified read-only against this lab. Redfish GETs also worked; domain-name
+system paths returned a 307 redirect to their canonical libvirt UUID, requiring
+`curl --location` before parsing JSON. `baremetal node inventory save` is
+installed, but A100 returned 404 for an absent inspection record despite its
+successful IPA deployment. The configured inspection interface is `agent`;
+the documented optional inspection lifecycle has verified CLI syntax but was
+not performed during this deployment trial.
+
+A subsequent stop/start through `./lab up --backend vm
+--allow-memory-overcommit` completed, retaining 12 GiB and all three node
+identities. `latch-arm64` remained running with host-agent PID 9537. An idle
+post-restart snapshot, with all backing domains shut off, showed about 5.1 GiB
+used and 6.6 GiB available in Linux. Service cgroups attributed approximately
+3.9 GiB to DevStack, 640 MiB to MariaDB, and 142 MiB to RabbitMQ. These cgroup
+figures include accounted cache and are approximate, not an additive breakdown
+of `free` output. The 12 GiB is the outer VM's capacity, not continuous service
+consumption; each powered-on backing VM adds its configured 3 GiB budget plus
+virtualization overhead within that capacity.
+
+## December 10: smaller service profile
+
+The retained installation now uses a small service profile without removing
+Nova, Placement, Keystone, Ironic, Glance, Cinder, Horizon, or Neutron's OVS,
+L3, DHCP and metadata agents. `tune-services.py` applies it on fresh installation
+or an idle resume, preserving private originals under
+`/opt/stack/lab-state/service-tuning-originals/`. It defers changes while Nova
+servers or backing domains are present and sets no hard memory limit.
+
+Changes include `MALLOC_ARENA_MAX=2` for DevStack units, one Redfish emulator
+worker with two threads, and Neutron `rpc_state_report_workers=0` alongside
+`rpc_workers=1`. The installed ML2 plugin registers its agent-report consumer
+on the remaining RPC worker; disabling the separate report worker therefore
+retains heartbeat handling. MariaDB now has Performance Schema disabled,
+256 maximum connections, a 512-entry table cache, and a 1 MiB MyISAM key buffer.
+The existing 16 MiB InnoDB buffer pool was already small and was retained.
+Disabling Performance Schema removes its advanced SQL instrumentation, not
+ordinary database access. A post-change spot check found 77 connected sessions
+and a maximum of 78 since restart, against the new 256 limit.
+
+All 22 DevStack service units became active after applying the profile. The
+OVS agent used its five-minute graceful stop allowance; the helper now allows
+ten minutes for a restart command. Glance checksum upload/download and Cinder
+volume create/delete checks passed. Horizon admin login passed with evidence
+at `/opt/stack/lab-state/acceptance/20261210T171129Z-b9e540/`. The offline suite
+passed 116 tests. These API checks alone do not establish that a smaller
+backing VM can deploy the locked IPA image.
+
+
+## December 10: 2 GiB backing VMs with the smaller service profile
+
+The retained three-profile lab passed a full serial boot/login/delete cycle
+for A100, H100, and MI350P at 12 GiB outer RAM and 2048 MiB per backing VM.
+Evidence is under `/opt/stack/lab-state/lowmem2-20261210T170712Z/`:
+`summary.json`, `memory.jsonl`, `domains.jsonl`, and per-profile acceptance
+results. All three verified IPA callback, image write, the expected Ironic node,
+SSH, instance metadata, and outbound HTTP. The runner completed in 2478 seconds
+(about 41 minutes), observed at most one backing VM powered on, and left no
+Nova servers or running backing domains.
+
+The locked IPA artifact is about 334 MiB compressed and expands to about
+903 MiB of archive data. The previous 2048 MiB failure was an initial-filesystem
+unpacking error. This trial used `rootfstype=ramfs` to avoid the default initial
+tmpfs size limit. That option does not reduce the expanded image's actual RAM
+usage. The Ironic callback/deployment deadline is now 3600 seconds; a longer
+timeout alone would not have fixed the unpacking failure.
+
+Across 248 memory samples, minimum outer `MemAvailable` was 4,910,160 KiB
+(about 4.68 GiB), and the outer OOM-kill counter stayed at zero. These are
+outer-Linux measurements, not macOS memory pressure measurements. The lab
+left `latch-arm64` running at 8 GiB. The outer VM remains 12 GiB; reducing a
+backing VM's configured ceiling from 3 to 2 GiB does not imply a full 1 GiB
+reduction in actual resident memory for an otherwise identical IPA image.
+
+The tested settings are saved on the host and in guest configuration, with
+private pre-change copies retained. Fresh-install defaults remain unchanged;
+this result applies to the retained locked artifact and serial deployments.
+Explicit IPA inspection and persisted inspection inventory were not exercised
+by these deployment checks. Concurrent deployments require separate validation.
+
+Normal `./lab up --backend vm` then completed without a memory override,
+reported the small service profile unchanged, and preserved all three node
+UUIDs. `latch-arm64` retained host-agent PID 9537. No systemd units were failed.
+The final idle snapshot (`idle-final.json`) showed 5408 MiB used and 6526 MiB
+available, with no outer swap configured. Cgroup accounting was approximately
+4379 MiB DevStack, 302 MiB MariaDB, 150 MiB RabbitMQ, and 179 MiB Apache.
+MariaDB RSS was 311 MiB versus about 531 MiB before tuning, a reduction of
+roughly 220 MiB. Whole-VM usage did not fall in this warmed snapshot; service
+activity and accounted caches vary, so these figures do not establish an
+aggregate idle-memory saving. They also are not an additive decomposition of
+Linux `free` output. All required services remain enabled.
+
+## December 10: interrupted 10 GiB outer-VM experiment
+
+The outer Lima VM was reduced to 10 GiB while keeping all three 2048 MiB
+backing domains and the 3600-second deployment deadline. Startup completed,
+KVM remained available, and the existing Ironic node UUIDs were preserved.
+Horizon admin login, a Glance checksum upload/download, and a 1 GiB Cinder
+volume create/delete cycle passed at this budget.
+
+The user stopped the serial GPU deployment experiment during the first
+profile, before any complete boot/login result. The acceptance process was
+interrupted and cleaned up its temporary Nova server and backing domain.
+`summary.json` records return code -2, at most one powered-on backing VM,
+396 seconds elapsed, and no remaining servers or running domains. Evidence is
+under `/opt/stack/lab-state/serial10-20261210T180859Z/`. The partial 40-sample
+memory trace showed no outer OOM kills, but does not validate deployment at
+10 GiB. The last fully validated serial profile remains 12 GiB outer RAM.
+
+The local saved outer size remains 10 GiB, requiring
+`./lab up --backend vm --allow-memory-overcommit` on a stopped instance because
+the launcher budgets for all three backing VMs running together. Local state
+and trial scripts are ignored by Git. `latch-arm64` was left running throughout;
+at the start of this trial Lima reported it at 4 GiB, with host-agent PID 98134.
+Host memory sampling stopped with the experiment.
