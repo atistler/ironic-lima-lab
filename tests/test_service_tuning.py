@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location('tuning', Path(__file__).resolve().parents[1] / 'guest/tune-services.py')
+spec = importlib.util.spec_from_file_location('guest.tuning', Path(__file__).resolve().parents[1] / 'guest/tune-services.py')
 tuning = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tuning)
 
@@ -29,7 +29,7 @@ class ServiceTuningTests(unittest.TestCase):
             unit.write_text('[Service]\nExecStart=gunicorn app --workers 2 --threads 2 --timeout 90\n')
             changes = tuning.plan(root)
             for path, value in changes.items():
-                tuning.write(path, value)
+                tuning.atomic_write(path, value)
             self.assertEqual(tuning.plan(root), {})
             self.assertIn('innodb_buffer_pool_size=16M', mysql.read_text())
             self.assertIn('performance_schema = OFF', mysql.read_text())
@@ -42,6 +42,6 @@ class ServiceTuningTests(unittest.TestCase):
             path = Path(tmp) / 'config'
             path.write_text('before')
             path.chmod(0o640)
-            tuning.write(path, 'after')
+            tuning.atomic_write(path, 'after')
             self.assertEqual(path.read_text(), 'after')
             self.assertEqual(path.stat().st_mode & 0o777, 0o640)

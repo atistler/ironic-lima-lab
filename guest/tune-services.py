@@ -9,26 +9,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 
 
-def set_options(text, section, options):
-    """Edit active INI options without rewriting comments or unrelated sections."""
-    heading = re.search(r'^\[' + re.escape(section) + r'\][ \t]*\n', text, re.M)
-    if heading is None:
-        text = text.rstrip() + f'\n\n[{section}]\n'
-        heading = re.search(r'^\[' + re.escape(section) + r'\][ \t]*\n', text, re.M)
-    following = re.search(r'^\[', text[heading.end():], re.M)
-    end = heading.end() + following.start() if following else len(text)
-    body = text[heading.end():end]
-    for key, value in options.items():
-        pattern = re.compile(r'^[ \t]*' + re.escape(key) + r'[ \t]*=[^\n]*', re.M)
-        replacement = f'{key} = {value}'
-        if pattern.search(body):
-            body = pattern.sub(replacement, body)
-        else:
-            body = body.rstrip() + '\n' + replacement + '\n'
-    return text[:heading.end()] + body + text[end:]
+if __package__:
+    from .config_files import atomic_write, set_options
+else:
+    from config_files import atomic_write, set_options
 
 
 def plan(root=Path('/')):
@@ -55,24 +41,6 @@ def plan(root=Path('/')):
         changes[unit] = changed
     return {path: value for path, value in changes.items()
             if not path.exists() or path.read_text() != value}
-
-
-def write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    previous = path.stat() if path.exists() else None
-    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'w') as handle:
-            os.fchmod(handle.fileno(), (previous.st_mode & 0o7777) if previous else 0o644)
-            if previous:
-                os.fchown(handle.fileno(), previous.st_uid, previous.st_gid)
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def command(*args):
@@ -107,7 +75,7 @@ def main():
             saved.parent.mkdir(parents=True, exist_ok=True)
             saved.write_text(path.read_text())
             saved.chmod(0o600)
-        write(path, value)
+        atomic_write(path, value)
     command('systemctl', 'daemon-reload')
     # MySQL connections recover during the subsequent restart of all services.
     command('systemctl', 'restart', 'mysql.service')

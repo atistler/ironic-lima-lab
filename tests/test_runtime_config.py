@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location('runtime', Path(__file__).resolve().parents[1] / 'guest/runtime_config.py')
+spec = importlib.util.spec_from_file_location('guest.runtime', Path(__file__).resolve().parents[1] / 'guest/runtime_config.py')
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 
@@ -25,6 +25,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_atomic_replacement_retains_permissions_and_restart_marker(self):
         import os
+        from guest import config_files
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'ironic.conf'
@@ -33,7 +34,7 @@ class RuntimeTests(unittest.TestCase):
             path.write_text(original)
             os.chmod(path, 0o640)
             before = path.stat()
-            with patch.object(runtime.os, 'replace', side_effect=OSError('interrupted')):
+            with patch.object(config_files.os, 'replace', side_effect=OSError('interrupted')):
                 with self.assertRaises(OSError):
                     runtime.apply(path, 7200, marker)
             self.assertEqual(path.read_text(), original)

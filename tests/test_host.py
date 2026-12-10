@@ -90,6 +90,62 @@ class HostTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '20 GiB'):
                     mod.preflight(current, requested, 'ironic-vm', allow_memory_overcommit=True)
 
+    def test_settings_preserve_saved_low_memory_profile_and_explicit_overrides(self):
+        mod = self.load()
+        options = mod.parser().parse_args(['up', '--backend', 'vm'])
+        saved = dict(backend='vm', cpus=4, memory=10, accelerator='auto',
+                     node_memory=2048, node_count=3, deploy_timeout=3600)
+        self.assertEqual(mod.requested_settings(options, saved), saved)
+        options.memory = 12
+        self.assertEqual(mod.requested_settings(options, saved), dict(saved, memory=12))
+        self.assertEqual(saved['memory'], 10)
+
+    def test_fresh_settings_retain_backend_defaults_and_tcg_deadline(self):
+        mod = self.load()
+        for backend, accelerator, memory, timeout in (
+                ('fake', 'auto', 8, 2400), ('vm', 'auto', 16, 2400),
+                ('vm', 'tcg', 16, 7200)):
+            with self.subTest(backend=backend, accelerator=accelerator):
+                options = mod.parser().parse_args(['up', '--backend', backend,
+                                                  '--accelerator', accelerator])
+                self.assertEqual(mod.requested_settings(options, {}), {
+                    'backend': backend, 'accelerator': accelerator, 'cpus': 4,
+                    'memory': memory, 'node_memory': 4096, 'node_count': 2,
+                    'deploy_timeout': timeout})
+
+    def test_failed_preflight_cannot_create_state_or_access_guest(self):
+        mod = self.load()
+        options = mod.parser().parse_args(['up', '--backend', 'vm'])
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(mod, 'STATE', Path(tmp) / 'state'), \
+             patch.object(mod, 'preflight', side_effect=ValueError('insufficient memory')), \
+             patch.object(mod, 'run') as run, \
+             patch.object(mod, 'sync_guest') as sync:
+            with self.assertRaisesRegex(ValueError, 'insufficient memory'):
+                mod.start_lab(options, [], None, {})
+            self.assertFalse(mod.STATE.exists())
+            run.assert_not_called()
+            sync.assert_not_called()
+
+    def test_create_must_bind_ownership_before_start_or_guest_access(self):
+        mod = self.load()
+        options = mod.parser().parse_args(['up', '--backend', 'vm'])
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(mod, 'STATE', Path(tmp)), \
+             patch.object(mod, 'preflight'), \
+             patch.object(mod, 'instances', return_value=[{'name': 'ironic-vm'}]), \
+             patch.object(mod, 'recover_creation', side_effect=ValueError('token mismatch')), \
+             patch.object(mod, 'run') as run, \
+             patch.object(mod, 'sync_guest') as sync:
+            with self.assertRaisesRegex(ValueError, 'token mismatch'):
+                mod.start_lab(options, [], None, {})
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[:2], ('limactl', 'create'))
+            pending = json.loads((Path(tmp) / 'vm/settings.json').read_text())
+            self.assertTrue(pending['creation_token'])
+            self.assertNotIn('ownership', pending)
+            sync.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
